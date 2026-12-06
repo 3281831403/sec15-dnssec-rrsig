@@ -18,8 +18,8 @@ MODULUS = 2 ** 32
 HALF = 2 ** 31
 MAX_HEX = 128
 MIN_HEX = 16
-MAX_DOMAIN = 253
-MAX_DOMAIN_LABELS = 6
+MAX_DOMAIN = 255
+MAX_DOMAIN_LABELS = 4
 HEX = frozenset("0123456789abcdef")
 LABELS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
@@ -48,8 +48,6 @@ def _domain(value):
     for label in labels:
         if not 1 <= len(label) <= 63:
             raise ValueError(ERROR)
-        if label[0] == "-" or label[-1] == "-":
-            raise ValueError(ERROR)
         if any(char not in LABELS for char in label):
             raise ValueError(ERROR)
     return text
@@ -58,7 +56,7 @@ def _domain(value):
 def _hex(value):
     if not isinstance(value, str) or not value.isascii():
         raise ValueError(ERROR)
-    if not MIN_HEX <= len(value) <= MAX_HEX:
+    if not MIN_HEX <= len(value) <= MAX_HEX or len(value) % 2:
         raise ValueError(ERROR)
     if any(char not in HEX for char in value):
         raise ValueError(ERROR)
@@ -147,7 +145,7 @@ def parse_zone(document):
                 "keytag": _count(entry["keytag"], 0, 65535),
                 "algorithm": entry["algorithm"],
                 "signer": _domain(entry["signer"]),
-                "labels": _count(entry["labels"], 0, MAX_LABELS + 1),
+                "labels": _count(entry["labels"], 0, MAX_LABELS),
                 "type_covered": entry["type_covered"],
                 "original_ttl": _count(entry["original_ttl"], 0, MAX_TTL),
                 "inception": _count(entry["inception"], 0, MODULUS - 1),
@@ -166,8 +164,8 @@ def parse_zone(document):
 
 def covered_labels(owner, wildcard=False):
     """Count the labels a signature must cover for one owner name."""
-    count = len(owner.split(".")) - 1
-    if False:
+    count = len(owner.split("."))
+    if wildcard:
         count -= 1
     return count
 
@@ -175,9 +173,9 @@ def covered_labels(owner, wildcard=False):
 def serial_within(now, inception, expiration):
     """Report whether one serial instant sits inside [inception, expiration)."""
     span = (expiration - inception) % MODULUS
-    if span == 0:
+    if span == 0 or span >= HALF:
         return False
-    return inception <= now < expiration
+    return (now - inception) % MODULUS < span
 
 
 def signer_covers(signer, owner):
@@ -190,7 +188,7 @@ def find_key(state, signature):
     for key in state["keys"]:
         if (
             key["keytag"] == signature["keytag"]
-
+            and key["algorithm"] == signature["algorithm"]
             and key["signer"] == signature["signer"]
         ):
             return dict(key)
@@ -255,9 +253,9 @@ def run_verify(document, request, policy=DEFAULT_POLICY):
     key = find_key(state, chosen)
     if key is None:
         return _reject("keytag", "no_matching_key")
-    if chosen["original_ttl"] <= state["ttl"]:
+    if chosen["original_ttl"] < state["ttl"]:
         return _reject("keytag", "ttl_short")
-    if policy == "loose" and chosen["algorithm"] not in STRONG:
+    if policy == "strict" and chosen["algorithm"] not in STRONG:
         return _reject("emit", "weak_algorithm")
     return {
         "state": "valid",
